@@ -102,7 +102,14 @@ if (existing) {
       .insert({ customer_id: customer.id, last_inbound_message_id: messageId });
   }
 
-const sent = await sendWhatsAppText(`+${phone}`, replyFor(text));
+const reply = replyFor(text);
+  const sent = await sendWhatsAppText(`+${phone}`, reply);
+
+if (!sent) {
+    await db
+      .from("outbox_messages")
+      .insert({ recipient: `+${phone}`, body: reply });
+  }
 
 await db
     .from("webhook_events")
@@ -112,3 +119,4 @@ await db
 
 return NextResponse.json({ received: true, replied: sent });
 }
+
