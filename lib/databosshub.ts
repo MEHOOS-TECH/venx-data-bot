@@ -36,7 +36,7 @@ async function parseResponse(response: Response): Promise<unknown> {
   }
   if (payload && typeof payload === "object") {
     const record = payload as JsonRecord;
-    if (record.success === false || record.status === false || record.error) {
+    if (record.success === false || record.status === false || record.status === "error" || record.status === "failed" || record.error) {
       throw new Error(
         typeof record.message === "string"
           ? record.message
