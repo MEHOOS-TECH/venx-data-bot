@@ -64,6 +64,17 @@ function isOrderFailure(value: unknown): boolean {
     Boolean(record.error);
 }
 
+async function queueCustomerStatus(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  recipient: string,
+  body: string,
+): Promise<void> {
+  const { error } = await supabase.from("outbox_messages").insert({ recipient, body });
+  if (error) {
+    console.error("[paystack webhook] Could not queue customer status:", error.message);
+  }
+}
+
 async function recordOrderFailure(
   supabase: ReturnType<typeof getSupabaseAdmin>,
   reference: string,
@@ -238,6 +249,11 @@ export async function POST(request: Request) {
             ? "DataBossHub response did not include an order reference"
             : `DataBossHub order request failed (HTTP ${result.status})`;
         await recordOrderFailure(supabase, reference, payment.raw_payload, message, result.status);
+        await queueCustomerStatus(
+          supabase,
+          beneficiary,
+          "Payment received. We'll sort out your data shortly.",
+        );
         return NextResponse.json({ received: true });
       }
 
@@ -252,10 +268,20 @@ export async function POST(request: Request) {
       if (saveError) {
         console.error("[paystack webhook] Could not save DataBossHub order reference:", saveError.message);
       }
+      await queueCustomerStatus(
+        supabase,
+        beneficiary,
+        "Payment received. Your 1 GB MTN data is being processed.",
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown DataBossHub network error";
       const httpStatus = error instanceof DataBossHubError ? error.status : null;
       await recordOrderFailure(supabase, reference, payment.raw_payload, message, httpStatus);
+      await queueCustomerStatus(
+        supabase,
+        beneficiary,
+        "Payment received. We'll sort out your data shortly.",
+      );
     }
 
     // Acknowledge fulfilment success or failure so Paystack does not retry it.
