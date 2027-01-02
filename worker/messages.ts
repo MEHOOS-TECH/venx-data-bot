@@ -147,10 +147,10 @@ export async function handleInboundMessage(
         });
         if (!response.ok) throw new Error("Payment start request failed");
         reply = PAYMENT_STARTED_REPLY;
-        await db.from("conversations").update({ state: null, updated_at: new Date().toISOString() }).eq("id", existing.id);
+        await db.from("conversations").update({ state: null, updated_at: new Date().toISOString() }).eq("customer_id", customer.id);
       } catch {
         reply = PAYMENT_FAILED_REPLY;
-        await db.from("conversations").update({ state: null, updated_at: new Date().toISOString() }).eq("id", existing.id);
+        await db.from("conversations").update({ state: null, updated_at: new Date().toISOString() }).eq("customer_id", customer.id);
       }
     }
   } else if (text === "1") {
