@@ -5,6 +5,27 @@ import { sendWhatsAppText } from "./send";
 
 const EVENT_SOURCE = "baileys";
 const PHONE_PATTERN = /^\d{8,15}$/;
+// direct chats only: groups, broadcasts, status and channels are never answered.
+const NON_DIRECT_SUFFIXES = ["@g.us", "@broadcast", "@newsletter", "status@broadcast"];
+
+/**
+ * Resolves the phone (PN) address of a message sender.
+ *
+ * LID senders arrive with a @lid remoteJid. Baileys puts the matching phone
+ * address in key.remoteJidAlt (WAMessageKey in baileys/lib/Types/Message.d.ts),
+ * so read it from there — never derive a number from the @lid value itself.
+ */
+function resolvePhoneJid(msg: WAMessage): string | null {
+  const candidates = [msg.key?.remoteJid, msg.key?.remoteJidAlt];
+  for (const candidate of candidates) {
+    if (candidate && candidate.endsWith("@s.whatsapp.net")) return candidate;
+  }
+  return null;
+}
+
+function phoneFromJid(jid: string): string {
+  return jid.split("@")[0].split(":")[0];
+}
 
 function extractText(msg: WAMessage): string {
   const content = msg.message;
@@ -18,23 +39,34 @@ function extractText(msg: WAMessage): string {
  * Logs one line per received message, before any filter. The skip reason mirrors
  * the checks below, in the same order; it does not decide anything.
  */
+function skipReason(msg: WAMessage, type: string): string {
+  const messageId = msg.key?.id;
+  const jid = msg.key?.remoteJid ?? "";
+  const fromMe = Boolean(msg.key?.fromMe);
+
+  if (type !== "notify") return `upsert_type_${type}`;
+  if (!messageId) return "no_message_id";
+  if (fromMe) return "from_me";
+  if (NON_DIRECT_SUFFIXES.some((suffix) => jid.endsWith(suffix))) return "not_direct";
+  const phoneJid = resolvePhoneJid(msg);
+  if (!phoneJid) return "no_phone_address";
+  if (!PHONE_PATTERN.test(phoneFromJid(phoneJid))) return "invalid_phone";
+  return "none";
+}
+
 function logInbound(msg: WAMessage, type: string): void {
   const messageId = msg.key?.id;
   const jid = msg.key?.remoteJid ?? "";
   const fromMe = Boolean(msg.key?.fromMe);
-  const [address, server] = jid.split("@");
-  const user = address.split(":")[0];
+  const server = jid.includes("@") ? jid.split("@")[1] : "none";
+  const skip = skipReason(msg, type);
 
-  let skip = "none";
-  if (type !== "notify") skip = `upsert_type_${type}`;
-  else if (!messageId) skip = "no_message_id";
-  else if (fromMe) skip = "from_me";
-  else if (!jid.endsWith("@s.whatsapp.net")) skip = "not_s_whatsapp_net";
-  else if (!PHONE_PATTERN.test(user)) skip = "invalid_phone";
-
-  const sender = user.length > 4 ? `***${user.slice(-4)}` : "***";
+  // Last 4 digits of the resolved phone address only; never a full number.
+  const phoneJid = resolvePhoneJid(msg);
+  const phone = phoneJid ? phoneFromJid(phoneJid) : "";
+  const sender = phone.length > 4 ? `***${phone.slice(-4)}` : "***";
   console.log(
-    `[worker] inbound id=${messageId ?? "none"} sender=${sender} sender_type=${server ?? "none"} from_me=${fromMe} skip=${skip}`
+    `[worker] inbound id=${messageId ?? "none"} sender=${sender} sender_type=${server} from_me=${fromMe} skip=${skip}`
   );
 }
 
@@ -56,9 +88,14 @@ export async function handleInboundMessage(
   const fromMe = Boolean(msg.key?.fromMe);
 
   // Direct chats only: skip groups, broadcasts, status and channels.
-  if (!messageId || fromMe || !jid.endsWith("@s.whatsapp.net")) return;
+  if (!messageId || fromMe) return;
+  if (NON_DIRECT_SUFFIXES.some((suffix) => jid.endsWith(suffix))) return;
 
-  const phone = jid.split("@")[0].split(":")[0];
+  // LID senders resolve to their phone address via key.remoteJidAlt.
+  const phoneJid = resolvePhoneJid(msg);
+  if (!phoneJid) return; // no phone address on the message — leave it alone
+
+  const phone = phoneFromJid(phoneJid);
   if (!PHONE_PATTERN.test(phone)) return;
 
   const text = extractText(msg);
