@@ -15,6 +15,30 @@ function extractText(msg: WAMessage): string {
 }
 
 /**
+ * Logs one line per received message, before any filter. The skip reason mirrors
+ * the checks below, in the same order; it does not decide anything.
+ */
+function logInbound(msg: WAMessage, type: string): void {
+  const messageId = msg.key?.id;
+  const jid = msg.key?.remoteJid ?? "";
+  const fromMe = Boolean(msg.key?.fromMe);
+  const [address, server] = jid.split("@");
+  const user = address.split(":")[0];
+
+  let skip = "none";
+  if (type !== "notify") skip = `upsert_type_${type}`;
+  else if (!messageId) skip = "no_message_id";
+  else if (fromMe) skip = "from_me";
+  else if (!jid.endsWith("@s.whatsapp.net")) skip = "not_s_whatsapp_net";
+  else if (!PHONE_PATTERN.test(user)) skip = "invalid_phone";
+
+  const sender = user.length > 4 ? `***${user.slice(-4)}` : "***";
+  console.log(
+    `[worker] inbound id=${messageId ?? "none"} sender=${sender} sender_type=${server ?? "none"} from_me=${fromMe} skip=${skip}`
+  );
+}
+
+/**
  * Handles one inbound WhatsApp message.
  *
  * Ordering matters: the customer and conversation rows are written BEFORE the
@@ -112,6 +136,7 @@ export function attachInboundHandler(
   socket: WASocket
 ): void {
   socket.ev.on("messages.upsert", ({ messages, type }) => {
+    for (const msg of messages) logInbound(msg, type);
     if (type !== "notify") return; // ignore history/offline replays
     for (const msg of messages) {
       void handleInboundMessage(db, msg).catch((err: unknown) => {
