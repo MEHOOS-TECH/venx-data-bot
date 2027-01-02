@@ -5,7 +5,7 @@ import { getSupabaseAdmin } from "@/lib/supabase-admin";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const NETWORKS = new Set(["mtn", "vod", "tgo"]);
+const NETWORKS = new Set(["mtn", "vod", "atl"]);
 
 type PaystackChargeResponse = {
   status?: boolean;
@@ -47,7 +47,7 @@ export async function POST(request: Request) {
     amountPesewas <= 0
   ) {
     return NextResponse.json(
-      { error: "phone must be +233 followed by 9 digits, network must be mtn, vod, or tgo, and amount_pesewas must be a positive integer" },
+      { error: "phone must be +233 followed by 9 digits, network must be mtn, vod, or atl, and amount_pesewas must be a positive integer" },
       { status: 400 },
     );
   }
