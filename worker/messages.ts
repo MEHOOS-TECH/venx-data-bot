@@ -4,7 +4,7 @@ import { replyFor } from "../lib/bot";
 import { sendWhatsAppText } from "./send";
 
 const EVENT_SOURCE = "baileys";
-const PHONE_PATTERN = /^\\d{8,15}$/;
+const PHONE_PATTERN = /^\d{8,15}$/;
 const NON_DIRECT_SUFFIXES = ["@g.us", "@broadcast", "@newsletter", "status@broadcast"];
 const BUY_DATA_PROMPT = "Send the MTN number to receive 1 GB for GHS 5.";
 const PAYMENT_STARTED_REPLY = "Approve the MoMo prompt on your phone to complete payment.";
@@ -31,9 +31,9 @@ function extractText(msg: WAMessage): string {
 }
 
 function normalizeGhanaNumber(input: string): string | null {
-  const digits = input.replace(/[\\s().-]/g, "").replace(/^\\+/, "");
+  const digits = input.replace(/[\s().-]/g, "").replace(/^\+/, "");
   const local = digits.startsWith("233") ? digits.slice(3) : digits.startsWith("0") ? digits.slice(1) : digits;
-  if (!/^(?:2[0-9]|5[0-9])\\d{7}$/.test(local)) return null;
+  if (!/^(?:2[0-9]|5[0-9])\d{7}$/.test(local)) return null;
   return `+233${local}`;
 }
 
@@ -137,7 +137,7 @@ export async function handleInboundMessage(
     if (!beneficiary) {
       reply = "Please send a valid Ghana MTN number, for example 0241234567.";
     } else {
-      const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\\/$/, "");
+      const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/$/, "");
       try {
         if (!appUrl) throw new Error("Payment app URL is not configured");
         const response = await fetch(`${appUrl}/api/payments/start`, {
