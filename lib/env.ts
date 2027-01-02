@@ -6,9 +6,6 @@ import { z } from "zod";
  * when environment variables are absent (e.g. during CI or local builds).
  */
 const envSchema = z.object({
-  WASENDER_API_KEY: z.string().optional(),
-  WASENDER_SESSION_ID: z.string().optional(),
-  WASENDER_WEBHOOK_SECRET: z.string().optional(),
   DATABOSSHUB_API_KEY: z.string().optional(),
   DATABOSSHUB_BASE_URL: z.string().optional(),
   SUPABASE_URL: z.string().optional(),
