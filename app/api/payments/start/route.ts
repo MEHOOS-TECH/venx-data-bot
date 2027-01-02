@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { checkVerified, getBundlePrice } from "@/lib/databosshub";
+import { getBundle } from "@/lib/databosshub";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
@@ -54,34 +54,16 @@ export async function POST(request: Request) {
   }
 
   try {
-    const [verificationResults] = await Promise.all([
-      checkVerified([phone]),
-      getBundlePrice("Express(MTN)", "1 GB"),
-    ]);
-    const verification = verificationResults.find((item) => {
-      if (!item || typeof item !== "object") return false;
-      const record = item as Record<string, unknown>;
-      const resultPhone = record.phoneNumber ?? record.phone ?? record.number;
-      return typeof resultPhone !== "string" || resultPhone === phone;
-    });
-    const verificationStatus =
-      verification && typeof verification === "object"
-        ? (verification as Record<string, unknown>).status ??
-          (verification as Record<string, unknown>).verification_status
-        : undefined;
-
-    if (typeof verificationStatus !== "string" || verificationStatus.toUpperCase() !== "VERIFIED") {
-      return NextResponse.json(
-        { error: "This phone number is not verified for data delivery" },
-        { status: 400 },
-      );
+    const bundle = await getBundle("Express(MTN)", "1 GB");
+    if (!bundle || bundle.available === false) {
+      return NextResponse.json({ error: "The selected data bundle is unavailable" }, { status: 503 });
     }
   } catch (error) {
     console.error(
-      "[payment start] DataBossHub pre-check failed:",
-      error instanceof Error ? error.message : "Unknown error",
+      "[payment start] DataBossHub bundle check failed:",
+      error instanceof Error ? error.message : "Unknown DataBossHub error",
     );
-    return NextResponse.json({ error: "Could not verify the number or bundle availability" }, { status: 503 });
+    return NextResponse.json({ error: "Could not confirm bundle availability" }, { status: 503 });
   }
 
   const reference = `VNX-${randomUUID()}`;
@@ -99,8 +81,8 @@ export async function POST(request: Request) {
     amount: amountPesewas,
     currency: "GHS",
     status: "pending",
+    beneficiary: phone,
     raw_payload: {
-      beneficiary: phone,
       data_plan: "1 GB",
       data_network: "Express(MTN)",
     },

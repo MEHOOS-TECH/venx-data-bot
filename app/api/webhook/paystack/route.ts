@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
-import { placeOrder } from "@/lib/databosshub";
+import { DataBossHubError, placeOrder } from "@/lib/databosshub";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
@@ -55,13 +55,45 @@ function orderReference(value: unknown): string | null {
     : null;
 }
 
+function isOrderFailure(value: unknown): boolean {
+  const record = asRecord(value);
+  return record.success === false ||
+    record.status === false ||
+    record.status === "error" ||
+    record.status === "failed" ||
+    Boolean(record.error);
+}
+
+async function recordOrderFailure(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  reference: string,
+  rawPayload: unknown,
+  message: string,
+  httpStatus: number | null,
+) {
+  const { error } = await supabase
+    .from("payments")
+    .update({
+      order_status: "failed",
+      raw_payload: {
+        ...asRecord(rawPayload),
+        databosshub_error: { message, http_status: httpStatus },
+      },
+    })
+    .eq("provider_reference", reference);
+
+  if (error) {
+    console.error("[paystack webhook] Could not record DataBossHub failure:", error.message);
+  }
+}
+
 export async function POST(request: Request) {
   const secret = process.env.PAYSTACK_SECRET_KEY;
   if (!secret) {
     return NextResponse.json({ error: "Payment webhook is not configured" }, { status: 500 });
   }
 
-  // Paystack signs the exact raw request body. Do not parse or re-serialize it first.
+  // Paystack signs the exact raw request body. Keep this signature check unchanged.
   const rawBody = await request.text();
   const signature = request.headers.get("x-paystack-signature") ?? "";
 
@@ -86,7 +118,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    // Always verify the transaction directly with Paystack before recording payment.
+    // Keep the direct Paystack verification before recording or fulfilling payment.
     const verificationResponse = await fetch(
       `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
       {
@@ -121,7 +153,7 @@ export async function POST(request: Request) {
     const supabase = getSupabaseAdmin();
     const { data: payment, error: lookupError } = await supabase
       .from("payments")
-      .select("provider_reference, amount_text:amount::text, currency, status, raw_payload")
+      .select("provider_reference, amount_text:amount::text, currency, status, raw_payload, beneficiary, databosshub_reference, order_status")
       .eq("provider_reference", reference)
       .maybeSingle();
 
@@ -131,12 +163,9 @@ export async function POST(request: Request) {
     }
 
     if (!payment) {
-      // Unknown references are acknowledged to avoid endless webhook retries.
       return NextResponse.json({ received: true, ignored: "unknown_reference" });
     }
 
-    // Both values must be integer pesewas. Convert the database value to a
-    // decimal string, then compare with BigInt to avoid floating-point money math.
     const storedAmount = payment.amount_text;
     const storedAmountIsInteger =
       typeof storedAmount === "string" && /^(0|[1-9]\d*)$/.test(storedAmount);
@@ -171,67 +200,65 @@ export async function POST(request: Request) {
     }
 
     if (!updatedPayment) {
-      // Another delivery/request already changed this payment; do not fulfil twice.
       return NextResponse.json({ received: true, duplicate: true });
     }
 
-    const storedPayload = asRecord(payment.raw_payload);
-    const existingOrderReference = storedPayload.databosshub_order_reference;
-    if (typeof existingOrderReference === "string" && existingOrderReference.length > 0) {
+    // A pre-existing provider reference means this payment was already fulfilled.
+    if (payment.databosshub_reference) {
       return NextResponse.json({ received: true, duplicate: true });
     }
 
-    const beneficiary = storedPayload.beneficiary;
+    const beneficiary = payment.beneficiary;
     if (typeof beneficiary !== "string" || !/^\+233\d{9}$/.test(beneficiary)) {
-      const failedPayload = {
-        ...storedPayload,
-        databosshub_order_error: "Payment record is missing a valid beneficiary",
-      };
-      const { error: saveError } = await supabase
-        .from("payments")
-        .update({ raw_payload: failedPayload })
-        .eq("provider_reference", reference);
-      if (saveError) {
-        console.error("[paystack webhook] Could not record fulfilment error:", saveError.message);
-      }
-      return NextResponse.json({ received: true, fulfilment_error: true });
+      await recordOrderFailure(
+        supabase,
+        reference,
+        payment.raw_payload,
+        "Payment row is missing a valid beneficiary phone number",
+        null,
+      );
+      return NextResponse.json({ received: true });
     }
 
     try {
       const result = await placeOrder("Express(MTN)", "1 GB", beneficiary);
-      const placedReference = orderReference(result);
-      if (!placedReference) {
-        throw new Error("DataBossHub order response did not include an order reference");
+      const responseData = result.data;
+      const orderRef = orderReference(responseData);
+      if (
+        result.status < 200 ||
+        result.status >= 300 ||
+        isOrderFailure(responseData) ||
+        !orderRef
+      ) {
+        const message = isOrderFailure(responseData)
+          ? (typeof asRecord(responseData).message === "string"
+              ? String(asRecord(responseData).message)
+              : "DataBossHub rejected the order")
+          : !orderRef
+            ? "DataBossHub response did not include an order reference"
+            : `DataBossHub order request failed (HTTP ${result.status})`;
+        await recordOrderFailure(supabase, reference, payment.raw_payload, message, result.status);
+        return NextResponse.json({ received: true });
       }
-      const fulfilledPayload = {
-        ...storedPayload,
-        databosshub_order_reference: placedReference,
-        databosshub_order_response: result,
-      };
+
       const { error: saveError } = await supabase
         .from("payments")
-        .update({ raw_payload: fulfilledPayload })
+        .update({
+          databosshub_reference: orderRef,
+          order_status: "submitted",
+        })
         .eq("provider_reference", reference);
+
       if (saveError) {
         console.error("[paystack webhook] Could not save DataBossHub order reference:", saveError.message);
       }
     } catch (error) {
-      const failure = error instanceof Error ? error.message : "Unknown DataBossHub order error";
-      const failedPayload = {
-        ...storedPayload,
-        databosshub_order_error: failure,
-      };
-      const { error: saveError } = await supabase
-        .from("payments")
-        .update({ raw_payload: failedPayload })
-        .eq("provider_reference", reference);
-      if (saveError) {
-        console.error("[paystack webhook] Could not record DataBossHub order error:", saveError.message);
-      }
-      console.error("[paystack webhook] DataBossHub order failed:", failure);
+      const message = error instanceof Error ? error.message : "Unknown DataBossHub network error";
+      const httpStatus = error instanceof DataBossHubError ? error.status : null;
+      await recordOrderFailure(supabase, reference, payment.raw_payload, message, httpStatus);
     }
 
-    // Fulfilment failures are recorded, not retried by Paystack.
+    // Acknowledge fulfilment success or failure so Paystack does not retry it.
     return NextResponse.json({ received: true });
   } catch (error) {
     console.error(
