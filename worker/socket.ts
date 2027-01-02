@@ -82,11 +82,29 @@ export async function connectToWhatsApp(db: SupabaseClient, session: string): Pr
       });
     });
 
+    // With WA_PAIRING_NUMBER set, link by typing a code on the phone instead of
+    // scanning a QR. WhatsApp wants the number as digits with the country code.
+    const pairingNumber = process.env.WA_PAIRING_NUMBER?.replace(/\D/g, "");
+    let pairingRequested = false;
+
     sock.ev.on("connection.update", (update) => {
       if (gen !== generation) return;
       const { connection, lastDisconnect, qr } = update;
 
-      if (qr) {
+      // The first QR event means the socket is ready to request a pairing code.
+      // One code per connection; a reconnect requests a fresh one.
+      if (qr && pairingNumber && !state.creds.account) {
+        if (!pairingRequested) {
+          pairingRequested = true;
+          void sock
+            .requestPairingCode(pairingNumber)
+            .then((code) => log("info", `WhatsApp pairing code: ${code}`))
+            .catch((err: unknown) => {
+              pairingRequested = false;
+              log("error", "pairing code request failed:", err instanceof Error ? err.message : "unknown");
+            });
+        }
+      } else if (qr) {
         void import("qrcode-terminal").then(({ default: qrcode }) => {
           qrcode.generate(qr, { small: true });
           log("info", "scan the QR code above to link WhatsApp, then leave the worker running");
