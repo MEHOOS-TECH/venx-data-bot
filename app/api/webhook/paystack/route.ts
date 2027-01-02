@@ -99,7 +99,7 @@ export async function POST(request: Request) {
     const supabase = getSupabaseAdmin();
     const { data: payment, error: lookupError } = await supabase
       .from("payments")
-      .select("provider_reference, amount, currency, status")
+      .select("provider_reference, amount_text:amount::text, currency, status")
       .eq("provider_reference", reference)
       .maybeSingle();
 
@@ -115,8 +115,9 @@ export async function POST(request: Request) {
 
     // Both values must be integer pesewas. Convert the database value to a
     // decimal string, then compare with BigInt to avoid floating-point money math.
-    const storedAmount = String(payment.amount);
-    const storedAmountIsInteger = /^(0|[1-9]\d*)$/.test(storedAmount);
+    const storedAmount = payment.amount_text;
+    const storedAmountIsInteger =
+      typeof storedAmount === "string" && /^(0|[1-9]\d*)$/.test(storedAmount);
     if (
       !storedAmountIsInteger ||
       BigInt(storedAmount) !== BigInt(transaction.amount) ||
