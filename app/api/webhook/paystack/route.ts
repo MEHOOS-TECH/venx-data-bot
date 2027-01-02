@@ -89,6 +89,8 @@ export async function POST(request: Request) {
       transaction?.status !== "success" ||
       transaction.reference !== reference ||
       typeof transaction.amount !== "number" ||
+      !Number.isSafeInteger(transaction.amount) ||
+      transaction.amount < 0 ||
       !transaction.currency
     ) {
       return NextResponse.json({ error: "Transaction verification failed" }, { status: 400 });
@@ -97,8 +99,8 @@ export async function POST(request: Request) {
     const supabase = getSupabaseAdmin();
     const { data: payment, error: lookupError } = await supabase
       .from("payments")
-      .select("reference, amount, currency, status")
-      .eq("reference", reference)
+      .select("provider_reference, amount, currency, status")
+      .eq("provider_reference", reference)
       .maybeSingle();
 
     if (lookupError) {
@@ -111,9 +113,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ received: true, ignored: "unknown_reference" });
     }
 
-    // The stored amount must be in the smallest currency unit (e.g. pesewas).
+    // Both values must be integer pesewas. Convert the database value to a
+    // decimal string, then compare with BigInt to avoid floating-point money math.
+    const storedAmount = String(payment.amount);
+    const storedAmountIsInteger = /^(0|[1-9]\d*)$/.test(storedAmount);
     if (
-      Number(payment.amount) !== transaction.amount ||
+      !storedAmountIsInteger ||
+      BigInt(storedAmount) !== BigInt(transaction.amount) ||
       String(payment.currency).toUpperCase() !== transaction.currency.toUpperCase()
     ) {
       console.error("[paystack webhook] Amount or currency mismatch:", reference);
@@ -131,9 +137,9 @@ export async function POST(request: Request) {
         paystack_transaction_id: transaction.id ?? null,
         paid_at: transaction.paid_at ?? new Date().toISOString(),
       })
-      .eq("reference", reference)
+      .eq("provider_reference", reference)
       .eq("status", payment.status)
-      .select("reference")
+      .select("provider_reference")
       .maybeSingle();
 
     if (updateError) {
